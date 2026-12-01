@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#17131d">
+  <title>小帳本｜代購與分攤</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="firebase-config.js" defer></script>
+  <script src="avatars.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <section class="auth-gate" id="authGate" aria-live="polite">
+    <div class="auth-card"><span class="brand-mark">帳</span><p class="eyebrow">MY LITTLE LEDGER</p><h1>代購與分攤手帳</h1><p>登入後才能查看和記錄自己的帳目。</p><p id="authStatus" class="muted">正在確認登入狀態…</p><button id="signIn" class="btn primary" type="button" hidden>使用 Google 帳號登入</button><button id="gateSignOut" class="btn" type="button" hidden>登出並切換帳號</button></div>
+  </section>
+  <div id="saveBusy" class="save-busy" role="status" hidden>正在安全儲存到雲端…</div>
+  <header id="ledgerHeader" class="topbar" hidden>
+    <div class="top-inner">
+      <a class="brand" href="#" aria-label="小帳本首頁"><span class="brand-mark">帳</span><span>小帳本<small>代購・分攤</small></span></a>
+      <div class="top-actions"><span id="accountName" class="account-name"></span><button type="button" class="top-link" id="manageFriends">朋友名單</button><button type="button" class="top-link" id="backupExport">匯出備份</button><label class="top-link import-label">匯入備份<input type="file" id="backupImport" accept="application/json,.json" hidden></label><button type="button" id="signOut" class="top-link">登出</button></div>
+    </div>
+  </header>
+  <main id="ledgerMain" class="shell" hidden>
+    <section class="intro">
+      <div><p class="eyebrow"><span></span> MY LITTLE LEDGER</p><h1>代購與分攤手帳</h1><p class="intro-text">幫人買的、先墊的，都有一個清楚的地方記下來。</p></div>
+      <div class="intro-actions"><button id="addOrderButton" type="button" class="btn primary">＋ 新增代購</button><button id="addSplitButton" type="button" class="btn">＋ 新增分攤</button></div>
+    </section>
+    <section class="overview" aria-label="帳目摘要">
+      <div class="stat stat-feature"><span class="stat-label">已知待收</span><strong id="statDue">NT$0</strong><small>不含收款狀況未確認的金額</small></div>
+      <div class="stat"><span class="stat-label">代購已知待收</span><strong id="statOrders">NT$0</strong><small>首次與已確認的二補</small></div>
+      <div class="stat"><span class="stat-label">分攤已知待收</span><strong id="statSplit">NT$0</strong><small>朋友尚未付的金額</small></div>
+      <div class="stat"><span class="stat-label">我尚需付款</span><strong id="statPayable">NT$0</strong><small>我尚未付給朋友的金額</small></div>
+    </section>
+    <section class="ledger" aria-label="帳目紀錄">
+      <div class="section-heading"><div><p class="eyebrow">YOUR RECORDS</p><h2>我的紀錄</h2></div><div class="storage-note"><span class="storage-dot"></span>已登入帳號的雲端帳本</div></div>
+      <div class="toolbar">
+        <nav class="tabs" aria-label="紀錄類別"><button class="tab active" type="button" id="navAll" aria-pressed="true">全部</button><button class="tab" type="button" id="navOrders" aria-pressed="false">代購</button><button class="tab" type="button" id="navSplits" aria-pressed="false">分攤</button></nav>
+        <div class="toolbar-filters"><label class="friend-filter-wrap"><span class="visually-hidden">篩選朋友</span><select id="friendFilter" aria-label="篩選朋友"><option value="">全部朋友</option></select></label><label class="search-wrap"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜尋客戶、商品或事由" aria-label="搜尋紀錄"></label></div>
+      </div>
+      <label class="select-all"><input id="selectAll" type="checkbox"> 全選目前顯示的紀錄</label>
+      <div id="recordList" class="record-list"></div>
+      <div id="emptyMessage" class="empty" hidden></div>
+      <section id="selectionTotal" class="selection-total" aria-label="勾選金額合計" aria-live="polite"></section>
+    </section>
+    <footer><strong>小帳本</strong><span>資料儲存於登入帳號的雲端帳本。建議定期匯出備份。</span></footer>
+  </main>
+  <dialog id="dialog"><div id="dialogBody"></div></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

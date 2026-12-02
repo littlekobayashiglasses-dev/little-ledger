@@ -9,7 +9,29 @@
   const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const itemTotal = item => item.quantity * item.unitPrice * item.discount / 100;
   const goodsTotal = o => o.items.reduce((t,item)=>t+itemTotal(item),0);
-  const shippingDue = o => o.shipping === '' || o.shipping == null ? null : round2(Number(o.shipping) * Number(o.shippingRate === '' || o.shippingRate == null ? o.rate : o.shippingRate));
+  // Multiply the entered decimal values exactly before rounding to the nearest
+  // cent. Binary floating point can otherwise turn 6.325 into 6.324999… .
+  function shippingAmount(...values) {
+    let coefficient=1n, scale=0;
+    for(const value of values) {
+      const number=Number(value);
+      if(!Number.isFinite(number) || number<0) return NaN;
+      const [mantissa,exponent='0']=String(number).toLowerCase().split('e');
+      const [integer,fraction='']=mantissa.split('.');
+      coefficient*=BigInt(integer+fraction);
+      scale+=fraction.length-Number(exponent);
+    }
+    const centScale=scale-2;
+    let cents;
+    if(centScale<=0) cents=coefficient*10n**BigInt(-centScale);
+    else {const divisor=10n**BigInt(centScale), whole=coefficient/divisor, remainder=coefficient%divisor; cents=whole+(remainder*2n>=divisor?1n:0n);}
+    return Number(cents)/100;
+  }
+  const shippingDue = o => {
+    if(o.shipping === '' || o.shipping == null) return null;
+    const rate=o.shippingRate === '' || o.shippingRate == null ? o.rate : o.shippingRate;
+    return o.shippingWeight === '' || o.shippingWeight == null ? shippingAmount(o.shipping,rate) : shippingAmount(o.shippingWeight,11,rate);
+  };
   const firstDue = o => round2(goodsTotal(o)*Number(o.rate)+Number(o.fee));
   const orderOwed = o => [o.paid==='' || o.paid==null ? null : round2(firstDue(o)-Number(o.paid)), shippingDue(o)==null || o.shippingPaid==='' || o.shippingPaid==null ? null : round2(shippingDue(o)-Number(o.shippingPaid))];
   const defaults = [];
@@ -20,14 +42,14 @@
   const expanded = new Set();
   let state={version:1,friends:defaults,orders:[],splits:[]};
   let storageAvailable=true;
-  let cloud=null, currentUid=null, revision=0, generation=0, saving=false;
+  let cloud=null, currentUid=null, revision=0, generation=0, saving=false, importGeneration=0;
 
   function validData(data) {
     const num = (n,zero=true) => typeof n==='number' && Number.isFinite(n) && n>=0 && (zero || n>0);
     const str = s => typeof s==='string';
     const optionalNum = x => x==='' || x==null || num(x);
     if(!data || data.version!==1 || !Array.isArray(data.orders) || !Array.isArray(data.splits)) return false;
-    const orders=data.orders.every(o=>o && str(o.id) && str(o.customer) && str(o.notes) && Array.isArray(o.items) && o.items.length>0 && o.items.every(i=>i && str(i.product) && i.product.trim() && num(i.quantity,false) && num(i.unitPrice) && num(i.discount) && i.discount<=100 && str(i.orderDate) && str(i.shippedDate) && str(i.arrivedDate)) && num(o.rate,false) && num(o.fee) && optionalNum(o.paid) && optionalNum(o.shipping) && optionalNum(o.shippingRate) && (o.shippingRate==='' || o.shippingRate==null || o.shippingRate>0) && optionalNum(o.shippingPaid));
+    const orders=data.orders.every(o=>o && str(o.id) && str(o.customer) && str(o.notes) && Array.isArray(o.items) && o.items.length>0 && o.items.every(i=>i && str(i.product) && i.product.trim() && num(i.quantity,false) && num(i.unitPrice) && num(i.discount) && i.discount<=100 && str(i.orderDate) && str(i.shippedDate) && str(i.arrivedDate)) && num(o.rate,false) && num(o.fee) && optionalNum(o.paid) && optionalNum(o.shipping) && optionalNum(o.shippingWeight) && optionalNum(o.shippingRate) && (o.shippingRate==='' || o.shippingRate==null || o.shippingRate>0) && optionalNum(o.shippingPaid));
     const splits=data.splits.every(s=>s && str(s.id) && str(s.title) && str(s.date) && str(s.notes) && (s.direction==='payable' ? str(s.counterparty) && !!s.counterparty.trim() && num(s.amount) && num(s.paid) : (s.direction===undefined || s.direction==='receivable') && num(s.total) && num(s.selfShare) && Array.isArray(s.participants) && s.participants.length>0 && s.participants.every(p=>p && str(p.name) && p.name.trim() && num(p.share) && num(p.paid)) && round2(s.total - s.selfShare - s.participants.reduce((t,p)=>t+p.share,0))===0));
     const friends=data.friends===undefined || Array.isArray(data.friends) && data.friends.every(f=>f && str(f.name) && f.name.trim() && /^#[0-9a-f]{6}$/i.test(f.color) && ['butterfly','penguin','dot'].includes(f.icon));
     return orders && splits && friends;
@@ -189,7 +211,12 @@
   }
   function orderCard(o) {
     const [a,b]=orderOwed(o), ship=shippingDue(o);
-    return `<article class="card record-card"><div class="record-head"><div><div class="eyebrow">代購客戶</div><h3>${friendAvatar(o.customer)} ${esc(o.customer)}</h3></div><span class="pill">${status(o)}</span></div><div class="participant-summary">${o.items.map(i=>`<div><span><b>${esc(i.product)}</b> · ${esc(i.quantity)} 件<br><small>下單 ${esc(i.orderDate||'—')}　出貨 ${esc(i.shippedDate||'—')}　到倉 ${esc(i.arrivedDate||'—')}</small></span><span>¥${rmb(i.unitPrice)} × ${esc(i.quantity)} × ${esc(i.discount)}% ＝ ¥${rmb(itemTotal(i))}</span></div>`).join('')}</div><div class="payment-grid"><div><span class="muted">首次應收</span><strong>${amount(firstDue(o))}</strong><small>${balanceLabel(a)} · ${paidText(o.paid)}</small></div><div><span class="muted">二補應收</span><strong>${ship==null?'待確認':amount(ship)}</strong><small>${ship==null?'運費尚未填寫':`${balanceLabel(b)} · ${paidText(o.shippingPaid)}`}</small></div></div><div class="record-foot"><span class="muted">折後商品 ¥${rmb(goodsTotal(o))} × ${esc(o.rate)} ＋ 代購費 ${amount(o.fee)}（每單一次）</span><div class="record-actions"><button class="text-btn" data-action="edit" data-type="order" data-id="${esc(o.id)}">編輯</button><button class="text-btn danger" data-action="delete" data-type="order" data-id="${esc(o.id)}">刪除</button></div></div>${o.notes?`<p class="notes">${esc(o.notes)}</p>`:''}</article>`;
+    const firstDone=a!==null && a<=0;
+    const shippingDone=ship!==null && (ship===0 || b!==null && b<=0);
+    const weightKnown=o.shippingWeight!=='' && o.shippingWeight!=null;
+    const shipAction=ship===null?'待填運費':!firstDone?'請先銷帳首次款':shippingDone?(ship===0?'免運':'已銷帳'):'二補銷帳';
+    const weightInput=`<div class="shipping-entry"><label class="shipping-weight"><span>重量（公斤）</span><input type="number" min="0" step="any" inputmode="decimal" placeholder="輸入公斤數" value="${esc(weightKnown?o.shippingWeight:'')}" aria-label="${esc(o.customer)}的二補重量（公斤）" ${firstDone?'':'disabled'}></label><button type="button" class="shipping-confirm" data-save-weight="${esc(o.id)}" ${firstDone?'':'disabled'}>確定</button></div><small class="shipping-hint">${firstDone?'每公斤 ¥11，輸入 0 為免運。':'首次款銷帳後可填寫重量。'}</small><small class="shipping-error" role="status" aria-live="polite" hidden></small>`;
+    return `<article class="card record-card"><div class="record-head"><div><div class="eyebrow">代購客戶</div><h3>${friendAvatar(o.customer)} ${esc(o.customer)}</h3></div><span class="pill">${status(o)}</span></div><div class="participant-summary">${o.items.map(i=>`<div><span><b>${esc(i.product)}</b> · ${esc(i.quantity)} 件<br><small>下單 ${esc(i.orderDate||'—')}　出貨 ${esc(i.shippedDate||'—')}　到倉 ${esc(i.arrivedDate||'—')}</small></span><span>¥${rmb(i.unitPrice)} × ${esc(i.quantity)} × ${esc(i.discount)}% ＝ ¥${rmb(itemTotal(i))}</span></div>`).join('')}</div><div class="payment-grid"><div class="payment-stage${firstDone?' is-paid':''}"><span class="muted">首次應收</span><strong>${amount(firstDue(o))}</strong><small>${firstDone?'已銷帳':balanceLabel(a)} · ${paidText(o.paid)}</small><button type="button" class="stage-settle" data-settle-stage="first" data-id="${esc(o.id)}" ${firstDone?'disabled':''}>${firstDone?'已銷帳':'首次款銷帳'}</button></div><div class="payment-stage${shippingDone?' is-paid':''}"><span class="muted">二補應收</span>${weightInput}<strong>${ship==null?'待確認':amount(ship)}</strong>${weightKnown?`<small>重量 ${esc(o.shippingWeight)} 公斤 × ¥11 × 匯率 ${esc(o.shippingRate===''||o.shippingRate==null?o.rate:o.shippingRate)}</small>`:''}<small>${ship==null?'運費尚未填寫':ship===0?(o.shippingPaid===''||o.shippingPaid==null||Number(o.shippingPaid)===0?'免運 · 無須收款':`免運 · ${paidText(o.shippingPaid)} · 多收 ${amount(o.shippingPaid)}`):`${b!==null&&b<0?balanceLabel(b):shippingDone?'已銷帳':balanceLabel(b)} · ${paidText(o.shippingPaid)}`}</small><button type="button" class="stage-settle" data-settle-stage="shipping" data-id="${esc(o.id)}" ${ship==null||!firstDone||shippingDone?'disabled':''}>${shipAction}</button></div></div><div class="record-foot"><span class="muted">折後商品 ¥${rmb(goodsTotal(o))} × ${esc(o.rate)} ＋ 代購費 ${amount(o.fee)}（每單一次）</span><div class="record-actions"><button class="text-btn" data-action="edit" data-type="order" data-id="${esc(o.id)}">編輯</button><button class="text-btn danger" data-action="delete" data-type="order" data-id="${esc(o.id)}">刪除</button></div></div>${o.notes?`<p class="notes">${esc(o.notes)}</p>`:''}</article>`;
   }
   function splitCard(s) {
     if(s.direction==='payable') {
@@ -210,11 +237,12 @@
   }
   function openOrder(original) {
     const o=original||{customer:'',items:[{product:'',quantity:1,unitPrice:'',discount:100,orderDate:dateToday(),shippedDate:'',arrivedDate:''}],rate:'',fee:10,paid:'',shipping:'',shippingRate:'',shippingPaid:'',notes:''};
-    dialogOpen(`<form id="orderForm"><div class="dialog-heading"><div><p class="eyebrow">TAOBAO ORDER</p><h2>${original?'編輯':'新增'}代購</h2><p class="muted">一位客戶一筆訂單，可加入多項商品。代購費每單收一次。</p></div><button type="button" class="icon-btn" data-close aria-label="關閉">×</button></div><div class="grid">${field('客戶名稱','customer',o.customer,{required:true,list:'friendsList',hint:'可選擇常用朋友，或直接輸入。'})}${field('匯率（1 人民幣＝台幣）','rate',o.rate,{type:'number',required:true,min:'0.000001',step:'any',placeholder:'例如 4.5'})}</div>${friendOptions()}<div id="orderItems">${o.items.map(itemRow).join('')}</div><button type="button" class="text-btn add-item" id="addItem">＋ 新增商品</button><p class="order-total" aria-live="polite"></p><h3 class="form-section">首次收款</h3><div class="grid">${field('代購費（台幣）','fee',o.fee,{type:'number',required:true,min:0,step:'0.01'})}${field('首次已收（台幣）','paid',o.paid,{type:'number',min:0,step:'0.01',hint:'未知留空；確認尚未收款請填 0。'})}</div><h3 class="form-section">到倉後二補</h3><div class="grid">${field('大陸運費（人民幣）','shipping',o.shipping,{type:'number',min:0,step:'0.01',hint:'未知留空；免運請填 0。'})}${field('運費匯率','shippingRate',o.shippingRate,{type:'number',min:'0.000001',step:'any',hint:'留空則沿用商品匯率。'})}${field('二補已收（台幣）','shippingPaid',o.shippingPaid,{type:'number',min:0,step:'0.01',hint:'未知留空；確認尚未收款請填 0。'})}${field('備註','notes',o.notes)}</div>${buttons()}</form>`);
+    const legacyShipping=original && (o.shippingWeight==='' || o.shippingWeight==null) && o.shipping!=='' && o.shipping!=null;
+    dialogOpen(`<form id="orderForm"><div class="dialog-heading"><div><p class="eyebrow">TAOBAO ORDER</p><h2>${original?'編輯':'新增'}代購</h2><p class="muted">一位客戶一筆訂單，可加入多項商品。代購費每單收一次。</p></div><button type="button" class="icon-btn" data-close aria-label="關閉">×</button></div><div class="grid">${field('客戶名稱','customer',o.customer,{required:true,list:'friendsList',hint:'可選擇常用朋友，或直接輸入。'})}${field('匯率（1 人民幣＝台幣）','rate',o.rate,{type:'number',required:true,min:'0.000001',step:'any',placeholder:'例如 4.5'})}</div>${friendOptions()}<div id="orderItems">${o.items.map(itemRow).join('')}</div><button type="button" class="text-btn add-item" id="addItem">＋ 新增商品</button><p class="order-total" aria-live="polite"></p><h3 class="form-section">首次收款</h3><div class="grid">${field('代購費（台幣）','fee',o.fee,{type:'number',required:true,min:0,step:'0.01'})}${field('首次已收（台幣）','paid',o.paid,{type:'number',min:0,step:'0.01',hint:'未知留空；確認尚未收款請填 0。'})}</div><h3 class="form-section">到倉後二補</h3><div class="grid">${field('運費重量（公斤）','shippingWeight',o.shippingWeight??'',{type:'number',min:0,step:'any',hint:'每公斤人民幣 11 元；未知留空，免運填 0。'})}${legacyShipping?field('舊紀錄運費（人民幣）','shipping',o.shipping,{type:'number',min:0,step:'any',hint:'保留先前輸入的運費；填入重量後改以重量計算。'}):''}${field('運費匯率','shippingRate',o.shippingRate,{type:'number',min:'0.000001',step:'any',hint:'留空則沿用商品匯率。'})}${field('二補已收（台幣）','shippingPaid',o.shippingPaid,{type:'number',min:0,step:'0.01',hint:'未知留空；確認尚未收款請填 0。'})}${field('備註','notes',o.notes)}</div><p class="order-total shipping-total" aria-live="polite"></p>${buttons()}</form>`);
     const form=$('orderForm'), items=$('orderItems');
     const shippingHeading=[...form.querySelectorAll('h3')].find(node=>node.textContent==='到倉後二補');
     if(shippingHeading){const notice=document.createElement('p');notice.className='muted';notice.textContent='請先將首款銷帳；運費確定後再填寫，二補需另外銷帳。';shippingHeading.after(notice);}
-    const update=()=>{let sum=0,complete=true; for(const row of items.querySelectorAll('.item-row')){const qty=row.querySelector('[name=itemQuantity]').value, price=row.querySelector('[name=itemPrice]').value, discount=row.querySelector('[name=itemDiscount]').value;const node=row.querySelector('.item-subtotal');if(qty===''||price===''||discount===''){node.textContent='填寫數量、單價及折扣後顯示小計';complete=false;continue;}const sub=Number(qty)*Number(price)*Number(discount)/100;sum+=sub;node.textContent=`折後商品小計：¥${rmb(sub)}`;}const rate=form.elements.rate.value, fee=form.elements.fee.value;form.querySelector('.order-total').textContent=complete&&rate!==''&&fee!==''?`折後合計 ¥${rmb(sum)} × ${rate} ＋ 代購費 ${amount(fee)} ＝ 首次應收 ${amount(round2(sum*Number(rate)+Number(fee)))}`:'填入商品明細、匯率和代購費後顯示首次應收。';};
+    const update=()=>{let sum=0,complete=true; for(const row of items.querySelectorAll('.item-row')){const qty=row.querySelector('[name=itemQuantity]').value, price=row.querySelector('[name=itemPrice]').value, discount=row.querySelector('[name=itemDiscount]').value;const node=row.querySelector('.item-subtotal');if(qty===''||price===''||discount===''){node.textContent='填寫數量、單價及折扣後顯示小計';complete=false;continue;}const sub=Number(qty)*Number(price)*Number(discount)/100;sum+=sub;node.textContent=`折後商品小計：¥${rmb(sub)}`;}const rate=form.elements.rate.value, fee=form.elements.fee.value;form.querySelector('.order-total').textContent=complete&&rate!==''&&fee!==''?`折後合計 ¥${rmb(sum)} × ${rate} ＋ 代購費 ${amount(fee)} ＝ 首次應收 ${amount(round2(sum*Number(rate)+Number(fee)))}`:'填入商品明細、匯率和代購費後顯示首次應收。';const weight=form.elements.shippingWeight.value,legacy=form.elements.shipping?.value??'',freight=weight!==''?Number(weight)*11:legacy!==''?Number(legacy):null,shipRate=form.elements.shippingRate.value||rate;const preview=form.querySelector('.shipping-total');if(freight===null)preview.textContent='填入重量後自動計算二補。';else if(!Number.isFinite(freight)||freight<0||shipRate===''||!Number.isFinite(Number(shipRate))||Number(shipRate)<=0)preview.textContent='請填入有效的重量及匯率。';else preview.textContent=weight!==''?`${weight} 公斤 × ¥11 × ${shipRate} ＝ 二補應收 ${amount(shippingAmount(weight,11,shipRate))}`:`舊紀錄運費 ¥${rmb(freight)} × ${shipRate} ＝ 二補應收 ${amount(shippingAmount(freight,shipRate))}`;};
     form.addEventListener('input',update);
     form.addEventListener('click',e=>{if(e.target.closest('#addItem')){items.insertAdjacentHTML('beforeend',itemRow());update();}if(e.target.closest('.remove-item')){if(items.children.length<=1){toast('請至少保留一項商品');return;}e.target.closest('.item-row').remove();update();}});
     form.addEventListener('submit',async e=>{e.preventDefault(); const v=Object.fromEntries(new FormData(form)); const error=form.querySelector('.form-error');
@@ -222,8 +250,10 @@
       if(!v.customer.trim() || allItems.some(i=>!i.product)){error.textContent='請填寫客戶名稱及每項商品的名稱。';error.hidden=false;return;}
       if(allItems.some(i=>i.discount>100)){error.textContent='折扣後比例不可超過 100%。';error.hidden=false;return;}
       if(allItems.some(i=>(i.shippedDate && i.orderDate && i.shippedDate<i.orderDate) || (i.arrivedDate && (!i.shippedDate || i.arrivedDate<i.shippedDate)))) {error.textContent='請確認每項商品的日期順序：下單、淘寶出貨、到倉。到倉前請先填出貨日期。';error.hidden=false;return;}
-      if(v.shipping==='' && Number(v.shippingPaid)>0) {error.textContent='請先填入大陸運費，再記錄二補收款。';error.hidden=false;return;}
-      const row={id:original?.id||newId(),customer:v.customer.trim(),items:allItems,rate:Number(v.rate),fee:Number(v.fee),paid:v.paid===''?'':Number(v.paid),shipping:v.shipping===''?'':Number(v.shipping),shippingRate:v.shippingRate===''?'':Number(v.shippingRate),shippingPaid:v.shippingPaid===''?'':Number(v.shippingPaid),notes:v.notes.trim()};
+      const freight=v.shippingWeight!=='' ? Number(v.shippingWeight)*11 : (v.shipping??'');
+      if(freight!=='' && (!Number.isFinite(Number(freight)) || Number(freight)<0 || !Number.isFinite(Number(freight)*Number(v.shippingRate||v.rate)))) {error.textContent='請填入有效的重量及匯率。';error.hidden=false;return;}
+      if(freight==='' && Number(v.shippingPaid)>0) {error.textContent='請先填入大陸運費，再記錄二補收款。';error.hidden=false;return;}
+      const row={id:original?.id||newId(),customer:v.customer.trim(),items:allItems,rate:Number(v.rate),fee:Number(v.fee),paid:v.paid===''?'':Number(v.paid),shipping:freight===''?'':Number(freight),shippingWeight:v.shippingWeight===''?'':Number(v.shippingWeight),shippingRate:v.shippingRate===''?'':Number(v.shippingRate),shippingPaid:v.shippingPaid===''?'':Number(v.shippingPaid),notes:v.notes.trim()};
       const next={...state,orders:original?state.orders.map(x=>x.id===original.id?row:x):[row,...state.orders]};
       if(await commit(next)){$('dialog').close();render();toast('代購紀錄已儲存');}
     }); update();
@@ -302,7 +332,41 @@
     if(input.checked)selected.add(input.dataset.select);else selected.delete(input.dataset.select);
     renderSelection();
   });
-  $('recordList').addEventListener('click',e=>{
+  $('recordList').addEventListener('input',e=>{
+    if(e.target.matches('.shipping-weight input')){const error=e.target.closest('.payment-stage')?.querySelector('.shipping-error');if(error)error.hidden=true;}
+  });
+  $('recordList').addEventListener('keydown',e=>{
+    if(e.key==='Enter' && e.target.matches('.shipping-weight input')){e.preventDefault();e.target.closest('.shipping-entry')?.querySelector('[data-save-weight]')?.click();}
+  });
+  $('recordList').addEventListener('click',async e=>{
+    const weightButton=e.target.closest('[data-save-weight]');
+    if(weightButton){
+      const row=state.orders.find(x=>x.id===weightButton.dataset.saveWeight);
+      const stage=weightButton.closest('.payment-stage'), input=stage?.querySelector('.shipping-weight input'), error=stage?.querySelector('.shipping-error');
+      if(!row || !input || !error || weightButton.disabled)return;
+      const [firstBalance]=orderOwed(row);
+      if(firstBalance===null || firstBalance>0)return;
+      const raw=input.value.trim(), weight=Number(raw), rate=Number(row.shippingRate===''||row.shippingRate==null?row.rate:row.shippingRate), freight=weight*11, due=freight*rate;
+      if(raw==='' || input.validity.badInput || !input.validity.valid || !Number.isFinite(weight) || weight<0 || !Number.isFinite(freight) || !Number.isFinite(due) || !Number.isFinite(round2(due)) || !Number.isFinite(rate) || rate<=0){
+        error.textContent='請輸入有效的非負公斤數；免運請填 0。';error.hidden=false;input.focus();return;
+      }
+      const oldDue=shippingDue(row), nextDue=shippingAmount(weight,11,rate);
+      const legacy=row.shipping!==''&&row.shipping!=null&&(row.shippingWeight===''||row.shippingWeight==null);
+      if(oldDue!==null && oldDue!==nextDue && (legacy || Number(row.shippingPaid||0)>0) && !confirm(`這筆二補原為 ${amount(oldDue)}，將改為 ${amount(nextDue)}。已收金額會保留並重新計算餘額。確定更新嗎？`))return;
+      const updated={...row,shippingWeight:weight,shipping:freight};
+      if(await commit({...state,orders:state.orders.map(x=>x.id===row.id?updated:x)})){render();toast('已依重量計算二補，請在收款後另行銷帳。');}
+      return;
+    }
+    const stageButton=e.target.closest('[data-settle-stage]');
+    if(stageButton){
+      const row=state.orders.find(x=>x.id===stageButton.dataset.id);
+      if(!row || stageButton.disabled)return;
+      const stage=stageButton.dataset.settleStage, current=settlement('order',row);
+      if(stage!==current.kind)return;
+      const updated=stage==='first'?{...row,paid:Math.max(Number(row.paid||0),firstDue(row))}:{...row,shippingPaid:Math.max(Number(row.shippingPaid||0),shippingDue(row))};
+      if(await commit({...state,orders:state.orders.map(x=>x.id===row.id?updated:x)})){render();toast(stage==='first'?'首次款已銷帳，已記錄實收金額。':'二補已銷帳，已記錄實收金額。');}
+      return;
+    }
     const button=e.target.closest('[data-expand]');if(!button)return;
     const key=button.dataset.expand,detail=document.getElementById(button.getAttribute('aria-controls')),open=button.getAttribute('aria-expanded')!=='true';
     button.setAttribute('aria-expanded',String(open));detail.hidden=!open;button.querySelector('.entry-chevron').textContent=open?'−':'＋';
@@ -311,9 +375,27 @@
   $('dialog').addEventListener('click',e=>{if(e.target.closest('[data-close]')) $('dialog').close();});
   document.addEventListener('click',async e=>{const button=e.target.closest('[data-action]');if(!button)return;const collection=button.dataset.type==='order'?'orders':'splits';const row=state[collection].find(x=>x.id===button.dataset.id);if(!row)return;if(button.dataset.action==='edit') return collection==='orders'?openOrder(row):row.direction==='payable'?openPayable(row):openSplit(row);if(button.dataset.action==='delete' && confirm('確定要刪除這筆紀錄嗎？此操作無法復原。')) {const next={...state,[collection]:state[collection].filter(x=>x.id!==row.id)};if(await commit(next)){render();toast('紀錄已刪除');}}});
   $('backupExport').addEventListener('click',()=>{const blob=new Blob([JSON.stringify({...state,exportedAt:new Date().toISOString()},null,2)],{type:'application/json'});const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=`代購分攤備份-${dateToday()}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);toast('備份檔已下載');});
-  $('backupImport').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;try{const data=JSON.parse(await file.text());if(!validData(data))throw Error('invalid');if(confirm(`備份包含 ${data.orders.length} 筆代購、${data.splits.length} 筆分攤。還原會取代目前所有紀錄，確定繼續嗎？`)){if(await commit({version:1,orders:data.orders,splits:data.splits,friends:data.friends||defaults})){render();toast('備份已還原');}}}catch(err){alert('無法讀取此備份。請選擇由此網頁匯出的完整 JSON 檔。');}finally{e.target.value='';}});
+  $('backupImport').addEventListener('change',async e=>{
+    const input=e.target, file=input.files[0];
+    if(!file)return;
+    const uid=currentUid, token=generation, attempt=++importGeneration;
+    const isCurrent=()=>!!uid && uid===currentUid && token===generation && attempt===importGeneration;
+    try {
+      const contents=await file.text();
+      if(!isCurrent())return;
+      const data=JSON.parse(contents);
+      if(!validData(data))throw Error('invalid');
+      const approved=confirm(`備份包含 ${data.orders.length} 筆代購、${data.splits.length} 筆分攤。還原會取代目前所有紀錄，確定繼續嗎？`);
+      if(!approved || !isCurrent())return;
+      if(await commit({version:1,orders:data.orders,splits:data.splits,friends:data.friends||defaults})){render();toast('備份已還原');}
+    } catch(err) {
+      if(isCurrent())alert('無法讀取此備份。請選擇由此網頁匯出的完整 JSON 檔。');
+    } finally {
+      if(attempt===importGeneration)input.value='';
+    }
+  });
   function clearPrivateView() {
-    state=seed();currentUid=null;revision=0;saving=false;selected.clear();expanded.clear();friendFilter='';view='all';
+    state=seed();currentUid=null;revision=0;saving=false;importGeneration++;$('backupImport').value='';selected.clear();expanded.clear();friendFilter='';view='all';
     if($('dialog').open) $('dialog').close();
     $('dialog').inert=false;$('dialogBody').replaceChildren();
     $('recordList').replaceChildren();$('selectionTotal').replaceChildren();

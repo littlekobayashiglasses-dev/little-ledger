@@ -8,7 +8,7 @@ export function createCloud(config) {
   const ref=uid=>doc(db,'users',uid,'ledger','current');
   return {
     watch(callback) { return onAuthStateChanged(auth,callback); },
-    signIn() { return signInWithPopup(auth,new GoogleAuthProvider()); },
+    signIn() { const provider=new GoogleAuthProvider(); provider.setCustomParameters({prompt:'select_account'}); return signInWithPopup(auth,provider); },
     signOut() { return signOut(auth); },
     async load(uid) {
       if(auth.currentUser?.uid!==uid) throw new Error('authentication-changed');

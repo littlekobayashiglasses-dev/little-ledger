@@ -411,7 +411,7 @@
       return;
     }
     try {
-      const {createCloud}=await import('./cloud.js');
+      const {createCloud}=await import('./cloud.js?v=account-select');
       cloud=createCloud(config);
       $('signIn').addEventListener('click',async()=>{
         $('signIn').disabled=true;
